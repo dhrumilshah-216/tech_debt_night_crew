@@ -7,6 +7,7 @@ import { runTirionWorker } from "../agents/tirion-worker.js";
 import { verifyFix, type CheckCommandSpec } from "../agents/verifier.js";
 import { NightCrewSqliteStore } from "../persistence/sqlite-store.js";
 import { createGitTools } from "../tools/git-tools.js";
+import { runBoundedCommand } from "../tools/exec-utils.js";
 import { createRunnerTools } from "../tools/runner-tools.js";
 import { createSonarQubeTools } from "../tools/sonarqube-tools.js";
 import { SupervisorQueue } from "./queue.js";
@@ -27,6 +28,7 @@ export interface NightCrewSupervisorConfig {
   readonly fetchSonarIssuesTool?: ToolDefinition<JsonObject, JsonValue>;
   readonly runCheckTool?: ToolDefinition<JsonObject, JsonValue>;
   readonly tirionTool?: ToolDefinition<JsonObject, JsonValue>;
+  readonly gitCommand?: string;
 }
 
 export interface NightCrewSummary {
@@ -64,7 +66,29 @@ function writeAtomicJson(filePath: string, data: unknown): void {
   renameSync(tmpPath, filePath);
 }
 
+export async function assertValidGitRepository(repoPath: string, gitCommand = "git"): Promise<void> {
+  let res;
+  try {
+    res = await runBoundedCommand({
+      command: gitCommand,
+      args: ["rev-parse", "--is-inside-work-tree"],
+      cwd: repoPath,
+      timeoutMs: 10_000
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Git executable "${gitCommand}" is unavailable: ${msg}`);
+  }
+
+  if (res.exitCode !== 0 || res.stdout.trim() !== "true") {
+    throw new Error(
+      `Workspace "${repoPath}" is not a valid Git repository (git rev-parse exited with ${res.exitCode}). Initialize Git before running Night Crew.`
+    );
+  }
+}
+
 export async function runNightCrewSession(config: NightCrewSupervisorConfig): Promise<NightCrewSummary> {
+  await assertValidGitRepository(config.repoPath, config.gitCommand ?? "git");
   const maxDurationMs = config.maxDurationMs ?? SIX_HOURS_MS;
   const pollIntervalMs = config.pollIntervalMs ?? 30_000;
   const globalMaxRetries = config.globalMaxRetries ?? 20;

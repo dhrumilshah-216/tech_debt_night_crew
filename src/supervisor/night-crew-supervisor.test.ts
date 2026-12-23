@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { jsonObjectSchema, tool } from "@future-agi/omega-core";
 import { createSonarQubeTools } from "../tools/sonarqube-tools.js";
-import { runNightCrewSession } from "./night-crew-supervisor.js";
+import { assertValidGitRepository, runNightCrewSession } from "./night-crew-supervisor.js";
 
 const tempDirs: string[] = [];
 
@@ -112,5 +112,36 @@ describe("Autonomous Night Crew Supervisor", () => {
       if (prevToken === undefined) delete process.env.SONAR_TOKEN;
       else process.env.SONAR_TOKEN = prevToken;
     }
+  });
+
+  it("validates Git repository on startup and fails fast when uninitialized or git is unavailable", async () => {
+    const { repoPath } = createFixtureRepo();
+    await assertValidGitRepository(repoPath);
+
+    const nonGitDir = mkdtempSync(path.join(tmpdir(), "nightcrew-nongit-"));
+    tempDirs.push(nonGitDir);
+
+    await assert.rejects(
+      () =>
+        runNightCrewSession({
+          sessionId: "s-nongit",
+          repoPath: nonGitDir,
+          projectKey: "proj",
+          databasePath: path.join(nonGitDir, "nightcrew.db")
+        }),
+      /not a valid Git repository/
+    );
+
+    await assert.rejects(
+      () =>
+        runNightCrewSession({
+          sessionId: "s-nogitbin",
+          repoPath,
+          projectKey: "proj",
+          databasePath: path.join(nonGitDir, "nightcrew2.db"),
+          gitCommand: "nonexistent-git-binary-xyz"
+        }),
+      /Git executable "nonexistent-git-binary-xyz" is unavailable/
+    );
   });
 });
