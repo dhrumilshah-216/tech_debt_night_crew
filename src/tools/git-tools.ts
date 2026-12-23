@@ -62,8 +62,12 @@ export function createGitTools(workspaceRoot: string) {
         timeoutMs: 10_000
       });
 
-      if (statusRes.stdout.trim().length > 0) {
-        throw new Error("Cannot checkout: workspace is dirty.");
+      const blockingChanges = statusRes.stdout
+        .split(/\r?\n/)
+        .filter((line) => line.trim().length > 0 && !line.startsWith("??"));
+
+      if (blockingChanges.length > 0) {
+        throw new Error("Cannot checkout: workspace has tracked changes.");
       }
 
       const args = check.exitCode === 0 ? ["checkout", branchName] : ["checkout", "-b", branchName];
