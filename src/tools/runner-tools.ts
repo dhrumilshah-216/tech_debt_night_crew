@@ -58,7 +58,7 @@ export function createRunnerTools(workspaceRoot: string) {
       const timeoutMs = typeof input.timeoutMs === "number" ? input.timeoutMs : 120_000;
       const res = await runBoundedCommand({
         command: tirionBin,
-        args: ["--headless", "--prompt", String(input.prompt)],
+        args: ["--prompt", String(input.prompt)],
         cwd: workspaceRoot,
         timeoutMs
       });
