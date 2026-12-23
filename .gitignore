@@ -1,0 +1,16 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Omega local state, framework metadata and runtime database
+.omega/
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
