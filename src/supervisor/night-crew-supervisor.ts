@@ -10,7 +10,7 @@ import { createGitTools } from "../tools/git-tools.js";
 import { runBoundedCommand } from "../tools/exec-utils.js";
 import { createRunnerTools } from "../tools/runner-tools.js";
 import { createSonarQubeTools } from "../tools/sonarqube-tools.js";
-import { SupervisorQueue } from "./queue.js";
+import { SupervisorQueue, type WorkItem } from "./queue.js";
 import { reconcileOnRestart } from "./reconciliation.js";
 
 export interface NightCrewSupervisorConfig {
@@ -139,7 +139,7 @@ export async function runNightCrewSession(config: NightCrewSupervisorConfig): Pr
 
   const { fetchSonarIssues } = createSonarQubeTools();
   const { runCheckCommand, runTirionHeadless } = createRunnerTools(config.repoPath);
-  const { gitCommit } = createGitTools(config.repoPath);
+  const { gitCommit, gitStatus, gitCreateBranch } = createGitTools(config.repoPath);
 
   const sonarTool = config.fetchSonarIssuesTool ?? fetchSonarIssues;
   const checkTool = config.runCheckTool ?? runCheckCommand;
@@ -153,6 +153,42 @@ export async function runNightCrewSession(config: NightCrewSupervisorConfig): Pr
   let humanReviewCount = 0;
   let globalRetries = 0;
   let finalStatus: "COMPLETED" | "INTERRUPTED" | "FAILED" = "COMPLETED";
+
+  interface WorkItemAttempt {
+    cycle: number;
+    operationId: string;
+    workerStatus: "COMPLETED" | "FAILED" | "AMBIGUOUS";
+    exitCode: number | null;
+    timedOut: boolean;
+    durationMs: number;
+    changedFiles: readonly string[];
+    workerError?: string;
+    verificationOutcome?: string;
+    verificationReason?: string;
+    qualityGateStatus?: string;
+    checkResults?: readonly { command: string; args: readonly string[]; exitCode: number | null; timedOut: boolean }[];
+    commitHash?: string;
+    commitMessage?: string;
+    retryCount: number;
+  }
+
+  interface WorkItemReportEntry {
+    id: string;
+    title: string;
+    idempotencyKey: string;
+    priorityRank: number;
+    acceptanceCriteria: readonly string[];
+    attempts: WorkItemAttempt[];
+    finalStatus: string;
+    retryCount: number;
+  }
+  const reportEntries = new Map<string, WorkItemReportEntry>();
+  const completedWorkItems: Array<{
+    workItem: WorkItem;
+    fixResult: any;
+    verification: any;
+    commit?: { hash: string; message: string };
+  }> = [];
 
   try {
     while (Date.now() - startMs < maxDurationMs) {
@@ -216,8 +252,39 @@ export async function runNightCrewSession(config: NightCrewSupervisorConfig): Pr
         tirionTool
       });
 
+      let entry = reportEntries.get(claimed.id);
+      if (!entry) {
+        entry = {
+          id: claimed.id,
+          title: claimed.title,
+          idempotencyKey: claimed.idempotencyKey,
+          priorityRank: claimed.priorityRank,
+          acceptanceCriteria,
+          attempts: [],
+          finalStatus: claimed.status,
+          retryCount: claimed.retryCount
+        };
+        reportEntries.set(claimed.id, entry);
+      }
+
+      const attempt: WorkItemAttempt = {
+        cycle: cycles,
+        operationId: opId,
+        workerStatus: fixResult.status,
+        exitCode: fixResult.exitCode,
+        timedOut: fixResult.timedOut,
+        durationMs: fixResult.durationMs,
+        changedFiles: fixResult.changedFiles,
+        workerError: fixResult.error,
+        retryCount: claimed.retryCount
+      };
+      entry.attempts.push(attempt);
+
       if (fixResult.status === "AMBIGUOUS") {
-        queue.transition(claimed.id, workerId, "NEEDS_HUMAN_REVIEW", fixResult.error ?? "Ambiguous Tirion result");
+        const updated = queue.transition(claimed.id, workerId, "NEEDS_HUMAN_REVIEW", fixResult.error ?? "Ambiguous Tirion result");
+        entry.finalStatus = updated.status;
+        entry.retryCount = updated.retryCount;
+        attempt.retryCount = updated.retryCount;
         humanReviewCount += 1;
         logEvent("FIX_AMBIGUOUS", "NEEDS_HUMAN_REVIEW", { workItemId: claimed.id, opId });
         continue;
@@ -226,6 +293,9 @@ export async function runNightCrewSession(config: NightCrewSupervisorConfig): Pr
       if (fixResult.status === "FAILED") {
         globalRetries += 1;
         const updated = queue.recordFailureAndRetry(claimed.id, workerId, fixResult.error ?? "Tirion failed");
+        entry.finalStatus = updated.status;
+        entry.retryCount = updated.retryCount;
+        attempt.retryCount = updated.retryCount;
         if (updated.status === "FAILED") failedCount += 1;
         logEvent("FIX_FAILED", updated.status, { workItemId: claimed.id, retryCount: updated.retryCount });
         continue;
@@ -250,6 +320,11 @@ export async function runNightCrewSession(config: NightCrewSupervisorConfig): Pr
         fetchSonarIssuesTool: sonarTool
       });
 
+      attempt.verificationOutcome = verification.outcome;
+      attempt.verificationReason = verification.reason;
+      attempt.qualityGateStatus = verification.qualityGateStatus;
+      attempt.checkResults = verification.checkResults;
+
       if (verification.outcome === "VERIFIED") {
         if (fixResult.changedFiles.length > 0) {
           await gitCommit.execute(
@@ -260,19 +335,105 @@ export async function runNightCrewSession(config: NightCrewSupervisorConfig): Pr
             },
             {} as never
           );
+          const hashRes = await runBoundedCommand({
+            command: config.gitCommand ?? "git",
+            args: ["log", "-n", "1", "--fixed-strings", "--grep", `[op:${opId}]`, "--format=%H%n%s"],
+            cwd: config.repoPath,
+            timeoutMs: 10_000
+          });
+          const [commitHash, commitMessage] = hashRes.stdout.trim().split(/\r?\n/);
+          if (commitHash) {
+            attempt.commitHash = commitHash;
+            attempt.commitMessage = commitMessage;
+          }
         }
-        queue.transition(claimed.id, workerId, "VERIFIED");
+        const updated = queue.transition(claimed.id, workerId, "VERIFIED");
+        entry.finalStatus = updated.status;
+        entry.retryCount = updated.retryCount;
         verifiedCount += 1;
-        logEvent("WORK_ITEM_VERIFIED", "VERIFIED", { workItemId: claimed.id });
+        logEvent("WORK_ITEM_EXECUTION", "VERIFIED", {
+          workItemId: claimed.id,
+          title: claimed.title,
+          idempotencyKey: claimed.idempotencyKey,
+          priorityRank: claimed.priorityRank,
+          operationId: opId,
+          branchName,
+          workerStatus: "SUCCESS",
+          exitCode: fixResult.exitCode,
+          timedOut: fixResult.timedOut,
+          durationMs: fixResult.durationMs,
+          changedFiles: fixResult.changedFiles,
+          acceptanceCriteria,
+          retryCount: claimed.retryCount,
+          maxRetries: claimed.maxRetries
+        });
+        logEvent("WORK_ITEM_VERIFICATION", "VERIFIED", {
+          workItemId: claimed.id,
+          outcome: verification.outcome,
+          reason: verification.reason,
+          checkResults: verification.checkResults,
+          qualityGateStatus: verification.qualityGateStatus,
+          newIssueKeys: verification.newIssueKeys
+        });
       } else if (verification.outcome === "NEEDS_HUMAN_REVIEW") {
-        queue.transition(claimed.id, workerId, "NEEDS_HUMAN_REVIEW", verification.reason);
+        const updated = queue.transition(claimed.id, workerId, "NEEDS_HUMAN_REVIEW", verification.reason);
+        entry.finalStatus = updated.status;
+        entry.retryCount = updated.retryCount;
         humanReviewCount += 1;
-        logEvent("WORK_ITEM_REVIEW", "NEEDS_HUMAN_REVIEW", { workItemId: claimed.id, reason: verification.reason });
+        logEvent("WORK_ITEM_EXECUTION", "NEEDS_HUMAN_REVIEW", {
+          workItemId: claimed.id,
+          title: claimed.title,
+          idempotencyKey: claimed.idempotencyKey,
+          priorityRank: claimed.priorityRank,
+          operationId: opId,
+          branchName,
+          workerStatus: "SUCCESS",
+          exitCode: fixResult.exitCode,
+          timedOut: fixResult.timedOut,
+          durationMs: fixResult.durationMs,
+          changedFiles: fixResult.changedFiles,
+          acceptanceCriteria,
+          retryCount: claimed.retryCount,
+          maxRetries: claimed.maxRetries
+        });
+        logEvent("WORK_ITEM_VERIFICATION", "NEEDS_HUMAN_REVIEW", {
+          workItemId: claimed.id,
+          outcome: verification.outcome,
+          reason: verification.reason,
+          checkResults: verification.checkResults,
+          qualityGateStatus: verification.qualityGateStatus,
+          newIssueKeys: verification.newIssueKeys
+        });
+        completedWorkItems.push({ workItem: claimed, fixResult, verification });
       } else {
         globalRetries += 1;
         const updated = queue.recordFailureAndRetry(claimed.id, workerId, verification.reason);
         if (updated.status === "FAILED") failedCount += 1;
-        logEvent("VERIFY_FAILED", updated.status, { workItemId: claimed.id, outcome: verification.outcome });
+        logEvent("WORK_ITEM_EXECUTION", updated.status, {
+          workItemId: claimed.id,
+          title: claimed.title,
+          idempotencyKey: claimed.idempotencyKey,
+          priorityRank: claimed.priorityRank,
+          operationId: opId,
+          branchName,
+          workerStatus: "SUCCESS",
+          exitCode: fixResult.exitCode,
+          timedOut: fixResult.timedOut,
+          durationMs: fixResult.durationMs,
+          changedFiles: fixResult.changedFiles,
+          error: verification.reason,
+          acceptanceCriteria,
+          retryCount: claimed.retryCount,
+          maxRetries: claimed.maxRetries
+        });
+        logEvent("WORK_ITEM_VERIFICATION", updated.status, {
+          workItemId: claimed.id,
+          outcome: verification.outcome,
+          reason: verification.reason,
+          checkResults: verification.checkResults,
+          qualityGateStatus: verification.qualityGateStatus,
+          newIssueKeys: verification.newIssueKeys
+        });
       }
 
       writeAtomicJson(checkpointPath, {
@@ -313,22 +474,79 @@ export async function runNightCrewSession(config: NightCrewSupervisorConfig): Pr
   endStore.close();
 
   writeAtomicJson(summaryPath, summary);
-  writeFileSync(
-    reportPath,
-    [
-      `# Tech Debt Night Crew Report (${config.sessionId})`,
-      "",
-      `- **Status:** ${summary.status}`,
-      `- **Started:** ${summary.startedAt}`,
-      `- **Ended:** ${summary.endedAt}`,
-      `- **Cycles:** ${summary.cycles}`,
-      `- **Verified:** ${summary.verifiedCount}`,
-      `- **Failed:** ${summary.failedCount}`,
-      `- **Needs Human Review:** ${summary.humanReviewCount}`,
-      `- **Global Retries:** ${summary.globalRetries}`
-    ].join("\n"),
-    "utf8"
-  );
+
+  const gitLogRes = await runBoundedCommand({
+    command: config.gitCommand ?? "git",
+    args: ["log", "-n", "20", "--fixed-strings", "--grep", `[op:op-${config.sessionId}-`, "--stat", "--format=%h %s"],
+    cwd: config.repoPath,
+    timeoutMs: 10_000
+  });
+  const gitStatusRes = await runBoundedCommand({
+    command: config.gitCommand ?? "git",
+    args: ["status", "--porcelain"],
+    cwd: config.repoPath,
+    timeoutMs: 10_000
+  });
+
+  const itemSections = [...reportEntries.values()].map((item) => {
+    const attemptLines = item.attempts.map((a, idx) => {
+      const checks = (a.checkResults ?? [])
+        .map((c) => `    - \`${c.command} ${c.args.join(" ")}\`: exit=${c.exitCode}, timedOut=${c.timedOut}`)
+        .join("\n");
+      return [
+        `  - **Attempt ${idx + 1} (cycle ${a.cycle}, op \`${a.operationId}\`):**`,
+        `    - Tirion: ${a.workerStatus} (exit=${a.exitCode ?? "N/A"}, timedOut=${a.timedOut}, durationMs=${a.durationMs})${a.workerError ? ` — ${a.workerError}` : ""}`,
+        `    - Modified Files: ${a.changedFiles.length > 0 ? a.changedFiles.map((f) => `\`${f}\``).join(", ") : "none"}`,
+        `    - Verification: ${a.verificationOutcome ?? "N/A"} | Quality Gate: ${a.qualityGateStatus ?? "N/A"}${a.verificationReason ? ` — ${a.verificationReason}` : ""}`,
+        checks || "",
+        a.commitHash ? `    - Commit: \`${a.commitHash}\` (${a.commitMessage ?? ""})` : ""
+      ]
+        .filter(Boolean)
+        .join("\n");
+    });
+    return [
+      `### ${item.title} (\`${item.id}\`)`,
+      `- **Issue Key:** \`${item.idempotencyKey}\` | **Priority Rank:** ${item.priorityRank} | **Final Status:** ${item.finalStatus} | **Retries:** ${item.retryCount}`,
+      `- **Acceptance Criteria:** ${item.acceptanceCriteria.join("; ")}`,
+      ...attemptLines
+    ].join("\n");
+  });
+
+  const report = [
+    `# Tech Debt Night Crew Report (${config.sessionId})`,
+    "",
+    "## Session Summary",
+    `- **Status:** ${summary.status}`,
+    `- **Branch:** \`${branchName}\``,
+    `- **Started:** ${summary.startedAt}`,
+    `- **Ended:** ${summary.endedAt}`,
+    `- **Cycles:** ${summary.cycles}`,
+    `- **Verified:** ${summary.verifiedCount}`,
+    `- **Failed:** ${summary.failedCount}`,
+    `- **Needs Human Review:** ${summary.humanReviewCount}`,
+    `- **Global Retries:** ${summary.globalRetries}`,
+    `- **SonarQube Analysis:** Fresh analysis was NOT triggered during verification (read-only query against existing SonarQube state).`,
+    "",
+    "## Work Items",
+    itemSections.length > 0 ? itemSections.join("\n\n") : "_No work items processed._",
+    "",
+    "## Session Git Commits",
+    "```",
+    gitLogRes.stdout.trim() || "(no commits created by this session)",
+    "```",
+    "",
+    "## Uncommitted Changes",
+    gitStatusRes.stdout.trim() ? `\`\`\`\n${gitStatusRes.stdout.trim()}\n\`\`\`` : "_None._",
+    "",
+    "## Final Assessment",
+    reportEntries.size > 0 &&
+    summary.status === "COMPLETED" &&
+    [...reportEntries.values()].every((e) => e.finalStatus === "VERIFIED")
+      ? "All processed work items were verified cleanly."
+      : `Session ended with status ${summary.status}: ${summary.verifiedCount} verified, ${summary.failedCount} failed, ${summary.humanReviewCount} requiring human review, and ${[...reportEntries.values()].filter((e) => e.finalStatus !== "VERIFIED" && e.finalStatus !== "FAILED" && e.finalStatus !== "NEEDS_HUMAN_REVIEW").length} pending/incomplete.`
+  ].join("\n");
+
+  writeFileSync(reportPath, report, "utf8");
 
   return summary;
 }

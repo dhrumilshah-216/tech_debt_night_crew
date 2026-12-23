@@ -36,12 +36,14 @@ export async function verifyFix(options: {
   readonly checkCommands: readonly CheckCommandSpec[];
   readonly baselineIssueKeys: ReadonlySet<string>;
   readonly runCheckTool: ToolDefinition<JsonObject, JsonValue>;
-  readonly triggerAnalysisTool: ToolDefinition<JsonObject, JsonValue>;
+  readonly triggerAnalysisTool?: ToolDefinition<JsonObject, JsonValue>;
   readonly fetchSonarIssuesTool: ToolDefinition<JsonObject, JsonValue>;
 }): Promise<VerificationResult> {
   const checkResults: CheckExecutionSummary[] = [];
 
-  await options.triggerAnalysisTool.execute({}, {} as never);
+  if (options.triggerAnalysisTool) {
+    await options.triggerAnalysisTool.execute({}, {} as never);
+  }
 
   for (const spec of options.checkCommands) {
     const res = (await options.runCheckTool.execute(
