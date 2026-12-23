@@ -4,6 +4,10 @@
 
 Tech Debt Night Crew continuously monitors a Git repository, discovers code-quality and maintainability issues via **SonarQube Cloud** and deterministic repository audits, prioritizes safe fixes, implements them on isolated branches using **Tirion**, verifies every change with automated tests and quality checks, and produces a complete morning report—designed to run unattended for **6+ hours**.
 
+## Architecture
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete technical architecture, Mermaid system diagram, persistence model, recovery guarantees, and repository structure.
+
 ---
 
 ## Key Highlights
