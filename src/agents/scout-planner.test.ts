@@ -92,4 +92,51 @@ describe("Scout and Planner", () => {
       else process.env.SONAR_TOKEN = prevToken;
     }
   });
+
+  it("discovers and plans repository audit findings when SonarCloud returns zero issues", async () => {
+    const dir = createTempDir("nightcrew-audit-");
+    const dbPath = path.join(dir, "nightcrew.db");
+    const repoDir = path.join(dir, "repo");
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(path.join(repoDir, "src", "tools"), { recursive: true });
+    mkdirSync(path.join(repoDir, "src", "agents"), { recursive: true });
+    writeFileSync(path.join(repoDir, "src", "tools", "git-tools.ts"), "export function f() { return 'checkout'; }\n");
+    writeFileSync(path.join(repoDir, "src", "agents", "tirion-worker.ts"), "export function t() {}\n");
+    writeFileSync(path.join(repoDir, "src", "agents", "verifier.ts"), "export function v() {}\n");
+
+    const store = NightCrewSqliteStore.open(dbPath);
+    store.createSession({ id: "s2", repoPath: repoDir, branch: "main" });
+    store.close();
+
+    const prevToken = process.env.SONAR_TOKEN;
+    process.env.SONAR_TOKEN = "mock-token";
+    const queue = SupervisorQueue.open(dbPath);
+
+    try {
+      const { fetchSonarIssues } = createSonarQubeTools(async () =>
+        new Response(JSON.stringify({ total: 0, issues: [], projectStatus: { status: "OK" } }), { status: 200 })
+      );
+
+      const discovery = await discoverIssues({
+        sessionId: "s2",
+        repoPath: repoDir,
+        projectKey: "proj",
+        queue,
+        fetchSonarIssuesTool: fetchSonarIssues
+      });
+
+      assert.equal(discovery.findings.length, 3);
+      const planned = planWorkItems({
+        queue,
+        findings: discovery.findings,
+        workItems: discovery.enqueued
+      });
+      assert.equal(planned.length, 3);
+      assert.ok(planned.every((p) => p.workItem.status === "PRIORITIZED"));
+    } finally {
+      queue.close();
+      if (prevToken === undefined) delete process.env.SONAR_TOKEN;
+      else process.env.SONAR_TOKEN = prevToken;
+    }
+  });
 });

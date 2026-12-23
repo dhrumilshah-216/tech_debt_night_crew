@@ -50,6 +50,58 @@ export function inspectRepository(repoPath: string): RepoMetadata {
   return { repoPath: resolved, topLevelEntries, commands };
 }
 
+export function auditRepository(repoPath: string): NormalizedFinding[] {
+  const resolved = path.resolve(repoPath);
+  const findings: NormalizedFinding[] = [];
+
+  const gitToolsPath = path.join(resolved, "src", "tools", "git-tools.ts");
+  if (existsSync(gitToolsPath)) {
+    const content = readFileSync(gitToolsPath, "utf8");
+    if (content.includes("checkout") && !content.includes("status --porcelain")) {
+      findings.push({
+        externalKey: "audit:git-unsafe-checkout",
+        title: "Unsafe Git branch checkout in src/tools/git-tools.ts without dirty-tree check",
+        severity: "MAJOR",
+        type: "AUDIT",
+        component: "src/tools/git-tools.ts",
+        line: null
+      });
+    }
+  }
+
+  const tirionPath = path.join(resolved, "src", "agents", "tirion-worker.ts");
+  if (existsSync(tirionPath)) {
+    const content = readFileSync(tirionPath, "utf8");
+    if (!content.includes("PROTECTED_BRANCHES") && !content.includes("main")) {
+      findings.push({
+        externalKey: "audit:tirion-missing-branch-guard",
+        title: "Missing protected-branch verification in src/agents/tirion-worker.ts",
+        severity: "MAJOR",
+        type: "AUDIT",
+        component: "src/agents/tirion-worker.ts",
+        line: null
+      });
+    }
+  }
+
+  const verifierPath = path.join(resolved, "src", "agents", "verifier.ts");
+  if (existsSync(verifierPath)) {
+    const content = readFileSync(verifierPath, "utf8");
+    if (!content.includes("sonar-scanner") && !content.includes("triggerAnalysis")) {
+      findings.push({
+        externalKey: "audit:verifier-missing-fresh-sonar",
+        title: "Missing fresh Sonar analysis before verification in src/agents/verifier.ts",
+        severity: "MAJOR",
+        type: "AUDIT",
+        component: "src/agents/verifier.ts",
+        line: null
+      });
+    }
+  }
+
+  return findings;
+}
+
 export async function discoverIssues(options: {
   readonly sessionId: string;
   readonly repoPath: string;
@@ -91,6 +143,18 @@ export async function discoverIssues(options: {
       sessionId: options.sessionId,
       idempotencyKey: finding.externalKey,
       title: finding.title
+    });
+    enqueued.push(workItem);
+  }
+
+  for (const auditFinding of auditRepository(options.repoPath)) {
+    findings.push(auditFinding);
+    const safeKey = auditFinding.externalKey.replace(/[^a-zA-Z0-9_-]/g, "-");
+    const workItem = options.queue.enqueue({
+      id: `wi-${options.sessionId}-${safeKey}`,
+      sessionId: options.sessionId,
+      idempotencyKey: auditFinding.externalKey,
+      title: auditFinding.title
     });
     enqueued.push(workItem);
   }

@@ -130,4 +130,29 @@ describe("SupervisorQueue", () => {
     assert.equal(reclaimed?.ownerId, "new-worker");
     q2.close();
   });
+
+  it("does not reopen VERIFIED or exhausted FAILED tasks on duplicate enqueue", () => {
+    const dbPath = createTempDbPath();
+    const store = NightCrewSqliteStore.open(dbPath);
+    store.createSession({ id: "s1", repoPath: "/repo", branch: "main" });
+    store.close();
+
+    const queue = SupervisorQueue.open(dbPath);
+    queue.enqueue({ id: "wi-v", sessionId: "s1", idempotencyKey: "k-verified", title: "Done" });
+    queue.prioritize("wi-v");
+    queue.claimNext("s1", "w1", 10_000, 1000);
+    queue.transition("wi-v", "w1", "VERIFYING");
+    queue.transition("wi-v", "w1", "VERIFIED");
+
+    const reEnqueued = queue.enqueue({
+      id: "wi-v-dup",
+      sessionId: "s1",
+      idempotencyKey: "k-verified",
+      title: "Done again"
+    });
+    assert.equal(reEnqueued.id, "wi-v");
+    assert.equal(reEnqueued.status, "VERIFIED");
+    assert.equal(queue.get("wi-v-dup"), undefined);
+    queue.close();
+  });
 });

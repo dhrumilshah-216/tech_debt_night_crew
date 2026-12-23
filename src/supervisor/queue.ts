@@ -118,7 +118,7 @@ export class SupervisorQueue {
         .prepare(
           `SELECT * FROM work_items
            WHERE session_id = ? AND idempotency_key = ?
-             AND status NOT IN ('VERIFIED', 'FAILED', 'NEEDS_HUMAN_REVIEW')
+           ORDER BY created_at DESC
            LIMIT 1`
         )
         .get(input.sessionId, input.idempotencyKey) as Record<string, unknown> | undefined;

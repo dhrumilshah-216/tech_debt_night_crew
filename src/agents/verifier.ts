@@ -65,6 +65,17 @@ export async function verifyFix(options: {
     }
   }
 
+  if (options.workItem.idempotencyKey.startsWith("audit:")) {
+    return {
+      workItemId: options.workItem.id,
+      outcome: "NEEDS_HUMAN_REVIEW",
+      checkResults,
+      newIssueKeys: [],
+      qualityGateStatus: "NOT_APPLICABLE",
+      reason: "Repository audit findings require manual verification and cannot be marked VERIFIED via SonarQube."
+    };
+  }
+
   const sonarRes = (await options.fetchSonarIssuesTool.execute(
     {
       projectKey: options.projectKey,
