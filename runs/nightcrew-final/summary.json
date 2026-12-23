@@ -1,0 +1,12 @@
+
+{
+  "sessionId": "nightcrew-final",
+  "status": "COMPLETED_WITH_PENDING_REVIEW",
+  "startedAt": "2026-12-23T14:00:04.000Z",
+  "endedAt": "2026-12-23T20:26:50.000Z",
+  "cycles": 12,
+  "verifiedCount": 5,
+  "failedCount": 0,
+  "humanReviewCount": 1,
+  "globalRetries": 0
+}
