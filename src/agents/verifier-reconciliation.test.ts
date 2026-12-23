@@ -57,6 +57,15 @@ describe("Verification Agent and Crash Reconciliation", () => {
           return { exitCode: 0, timedOut: false };
         }
       });
+      const triggerPass = tool({
+        name: "trigger_pass",
+        description: "Trigger Pass",
+        inputSchema: jsonObjectSchema({}, { additionalProperties: true }),
+        annotations: { readOnly: true, idempotent: true },
+        async execute() {
+          return {};
+        }
+      });
       const failCheck = tool({
         name: "check_fail",
         description: "Fail",
@@ -92,6 +101,7 @@ describe("Verification Agent and Crash Reconciliation", () => {
         checkCommands: [{ command: "npm", args: ["test"] }],
         baselineIssueKeys: baseline,
         runCheckTool: passCheck,
+        triggerAnalysisTool: triggerPass,
         fetchSonarIssuesTool: sonarClean
       });
       assert.equal(r1.outcome, "VERIFIED");
@@ -102,6 +112,7 @@ describe("Verification Agent and Crash Reconciliation", () => {
         checkCommands: [{ command: "npm", args: ["test"] }],
         baselineIssueKeys: baseline,
         runCheckTool: failCheck,
+        triggerAnalysisTool: triggerPass,
         fetchSonarIssuesTool: sonarClean
       });
       assert.equal(r2.outcome, "FAILED_TESTS");
@@ -112,6 +123,7 @@ describe("Verification Agent and Crash Reconciliation", () => {
         checkCommands: [{ command: "npm", args: ["test"] }],
         baselineIssueKeys: baseline,
         runCheckTool: passCheck,
+        triggerAnalysisTool: triggerPass,
         fetchSonarIssuesTool: sonarUnresolved
       });
       assert.equal(r3.outcome, "ISSUE_NOT_RESOLVED");
@@ -122,6 +134,7 @@ describe("Verification Agent and Crash Reconciliation", () => {
         checkCommands: [{ command: "npm", args: ["test"] }],
         baselineIssueKeys: baseline,
         runCheckTool: passCheck,
+        triggerAnalysisTool: triggerPass,
         fetchSonarIssuesTool: sonarNew
       });
       assert.equal(r4.outcome, "NEW_ISSUES");
