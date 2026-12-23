@@ -55,6 +55,17 @@ export function createGitTools(workspaceRoot: string) {
         timeoutMs: 10_000
       });
 
+      const statusRes = await runBoundedCommand({
+        command: "git",
+        args: ["status", "--porcelain"],
+        cwd: workspaceRoot,
+        timeoutMs: 10_000
+      });
+
+      if (statusRes.stdout.trim().length > 0) {
+        throw new Error("Cannot checkout: workspace is dirty.");
+      }
+
       const args = check.exitCode === 0 ? ["checkout", branchName] : ["checkout", "-b", branchName];
       const res = await runBoundedCommand({
         command: "git",
