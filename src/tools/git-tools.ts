@@ -55,6 +55,7 @@ export function createGitTools(workspaceRoot: string) {
         timeoutMs: 10_000
       });
 
+      // Check if workspace is clean
       const statusRes = await runBoundedCommand({
         command: "git",
         args: ["status", "--porcelain"],
@@ -67,7 +68,7 @@ export function createGitTools(workspaceRoot: string) {
         .filter((line) => line.trim().length > 0 && !line.startsWith("??"));
 
       if (blockingChanges.length > 0) {
-        throw new Error("Cannot checkout: workspace has tracked changes.");
+        throw new Error("Cannot create branch: workspace has tracked changes. Please commit or stash them first.");
       }
 
       const args = check.exitCode === 0 ? ["checkout", branchName] : ["checkout", "-b", branchName];
