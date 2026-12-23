@@ -58,7 +58,7 @@ export async function runTirionWorker(input: TirionWorkerInput): Promise<TirionW
     {
       prompt,
       operationId: input.operationId,
-      timeoutMs: input.timeoutMs ?? 120_000
+      timeoutMs: input.timeoutMs ?? 300_000
     },
     {} as never
   )) as {
