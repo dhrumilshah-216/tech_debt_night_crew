@@ -48,6 +48,19 @@ export function createGitTools(workspaceRoot: string) {
         throw new Error(`Refusing to use protected or empty branch: "${branchName}".`);
       }
 
+      const statusCheck = await runBoundedCommand({
+        command: "git",
+        args: ["status", "--porcelain"],
+        cwd: workspaceRoot,
+        timeoutMs: 10_000
+      });
+      if (statusCheck.exitCode !== 0) {
+        throw new Error(`Failed to inspect Git status before checkout (exitCode=${statusCheck.exitCode}): ${statusCheck.stderr}`);
+      }
+      if (statusCheck.stdout.trim().length > 0) {
+        throw new Error(`Refusing to checkout branch "${branchName}": workspace has uncommitted changes.`);
+      }
+
       const check = await runBoundedCommand({
         command: "git",
         args: ["rev-parse", "--verify", branchName],
@@ -68,7 +81,7 @@ export function createGitTools(workspaceRoot: string) {
         .filter((line) => line.trim().length > 0 && !line.startsWith("??"));
 
       if (blockingChanges.length > 0) {
-        throw new Error("Cannot create branch: workspace has tracked changes. Please commit or stash them first.");
+        throw new Error("Cannot checkout branch: workspace has tracked changes. Please commit or stash them first.");
       }
 
       const args = check.exitCode === 0 ? ["checkout", branchName] : ["checkout", "-b", branchName];

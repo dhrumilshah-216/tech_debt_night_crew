@@ -1,10 +1,33 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { afterEach, describe, it } from "node:test";
 import path from "node:path";
 import { assertWithinWorkspace } from "./exec-utils.js";
 import { createGitTools } from "./git-tools.js";
 import { createRunnerTools } from "./runner-tools.js";
 import { createSonarQubeTools } from "./sonarqube-tools.js";
+
+const tempDirs: string[] = [];
+
+function createTempRepo(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "nightcrew-git-"));
+  tempDirs.push(dir);
+  execFileSync("git", ["init", "-b", "main"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+  writeFileSync(path.join(dir, "tracked.txt"), "initial\n");
+  execFileSync("git", ["add", "."], { cwd: dir });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: dir });
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
 
 describe("Safe External Tool Integrations", () => {
   it("blocks path traversal outside workspace root", () => {
@@ -52,5 +75,46 @@ describe("Safe External Tool Integrations", () => {
       if (prevToken === undefined) delete process.env.SONAR_TOKEN;
       else process.env.SONAR_TOKEN = prevToken;
     }
+  });
+
+  it("rejects gitCreateBranch when a tracked file is modified and keeps branch unchanged", async () => {
+    const repo = createTempRepo();
+    writeFileSync(path.join(repo, "tracked.txt"), "modified\n");
+    const { gitCreateBranch } = createGitTools(repo);
+
+    await assert.rejects(
+      async () => await gitCreateBranch.execute({ branchName: "nightcrew/fix-1", operationId: "op-1" }, {} as never),
+      /uncommitted changes/
+    );
+    const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repo }).toString("utf8").trim();
+    assert.equal(branch, "main");
+  });
+
+  it("rejects gitCreateBranch when an untracked file exists and keeps branch unchanged", async () => {
+    const repo = createTempRepo();
+    writeFileSync(path.join(repo, "untracked.txt"), "new\n");
+    const { gitCreateBranch } = createGitTools(repo);
+
+    await assert.rejects(
+      async () => await gitCreateBranch.execute({ branchName: "nightcrew/fix-2", operationId: "op-2" }, {} as never),
+      /uncommitted changes/
+    );
+    const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repo }).toString("utf8").trim();
+    assert.equal(branch, "main");
+  });
+
+  it("allows gitCreateBranch when the working tree is clean", async () => {
+    const repo = createTempRepo();
+    const { gitCreateBranch } = createGitTools(repo);
+
+    const res = (await gitCreateBranch.execute(
+      { branchName: "nightcrew/fix-clean", operationId: "op-3" },
+      {} as never
+    )) as { exitCode: number | null; branchName: string };
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.branchName, "nightcrew/fix-clean");
+
+    const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: repo }).toString("utf8").trim();
+    assert.equal(branch, "nightcrew/fix-clean");
   });
 });
